@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:msc_auth_app/theme/theme.dart';
-
 import '../theme/text_style.dart';
 
 class DashboardCard extends StatelessWidget {

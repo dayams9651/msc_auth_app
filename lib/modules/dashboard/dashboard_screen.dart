@@ -11,13 +11,14 @@ import 'package:msc_auth_app/theme/theme.dart';
 import '../../widgets/dashboard_card.dart';
 import '../../widgets/profile_card_dashboard.dart';
 import '../notification/view/noti_drawer_page.dart';
+import 'dart:async';
+
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
 
   @override
   State<DashboardPage> createState() => _DashboardPageState();
 }
-
 class _DashboardPageState extends State<DashboardPage>
     with SingleTickerProviderStateMixin {
   late final AnimationController _animationController;
@@ -50,10 +51,15 @@ class _DashboardPageState extends State<DashboardPage>
   int get _unreadCount =>
       _notificationsNotifier.value.where((n) => !n['isRead']).length;
 
+  StreamSubscription<bool>? _geofenceSubscription;
+
+  bool _geofenceDialogShown = false;
+
   @override
   void initState() {
     super.initState();
 
+    // Drawer animation setup
     _animationController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 320),
@@ -75,8 +81,9 @@ class _DashboardPageState extends State<DashboardPage>
       ),
     );
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _initLocation();
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _initLocation();
+      _startGeofenceListener();
     });
   }
 
@@ -86,8 +93,145 @@ class _DashboardPageState extends State<DashboardPage>
     _notificationsNotifier.dispose();
     _overlayEntry?.remove();
     _overlayEntry = null;
+
+    _geofenceSubscription?.cancel();
+    GeofenceService.stopMonitoring();
+
     super.dispose();
   }
+
+
+  Future<void> _initLocation() async {
+    final result = await LocationService.getCurrentLocation();
+    if (!mounted) return;
+    if (!result.success) {
+      _handleLocationFailure(result.failureReason!);
+    }
+  }
+
+  void _handleLocationFailure(LocationFailureReason reason) {
+    switch (reason) {
+      case LocationFailureReason.serviceDisabled:
+        _showLocationDialog(openSettings: LocationService.openSettings);
+        break;
+      case LocationFailureReason.permissionDenied:
+        _showLocationDialog(openSettings: LocationService.openSettings);
+        break;
+      case LocationFailureReason.permissionDeniedForever:
+        _showLocationDialog(openSettings: LocationService.openAppSettings);
+        break;
+      case LocationFailureReason.unknown:
+        break;
+    }
+  }
+
+  void _showLocationDialog({required Future<void> Function() openSettings}) {
+    LocationPermissionDialog.show(
+      context,
+      onEnable: () async {
+        Navigator.of(context).pop();
+        await openSettings();
+        await _initLocation();
+      },
+    );
+  }
+
+
+  /// Subscribes to [GeofenceService.breachStream].
+  void _startGeofenceListener() {
+    _geofenceSubscription =
+        GeofenceService.breachStream.listen((bool breached) {
+          if (!mounted) return;
+
+          if (breached && !_geofenceDialogShown) {
+            _geofenceDialogShown = true;
+            GeofenceBreachDialog.show(context).then((_) {
+              if (mounted) setState(() => _geofenceDialogShown = false);
+            });
+
+          } else if (!breached && _geofenceDialogShown) {
+            if (Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+            }
+          }
+        });
+  }
+
+
+  void _openDrawer() {
+    if (_isDrawerOpen) return;
+    _isDrawerOpen = true;
+
+    _overlayEntry = OverlayEntry(
+      builder: (_) => NotificationDrawerOverlay(
+        slideAnimation: _slideAnimation,
+        fadeAnimation: _fadeAnimation,
+        notificationsNotifier: _notificationsNotifier,
+        onClose: _closeDrawer,
+        onMarkAllRead: _markAllRead,
+        onMarkRead: _markRead,
+      ),
+    );
+
+    Overlay.of(context).insert(_overlayEntry!);
+    _animationController.forward();
+  }
+
+  Future<void> _closeDrawer() async {
+    if (!_isDrawerOpen) return;
+    await _animationController.reverse();
+    _overlayEntry?.remove();
+    _overlayEntry = null;
+    _isDrawerOpen = false;
+    if (mounted) setState(() {});
+  }
+
+  void _markAllRead() {
+    _notificationsNotifier.value = _notificationsNotifier.value
+        .map((n) => {...n, 'isRead': true})
+        .toList();
+    if (mounted) setState(() {});
+  }
+
+  void _markRead(int index) {
+    final list =
+    List<Map<String, dynamic>>.from(_notificationsNotifier.value);
+    list[index] = {...list[index], 'isRead': true};
+    _notificationsNotifier.value = list;
+    if (mounted) setState(() {});
+  }
+
+
+  void _showAuthBottomSheet(String scannedValue) {
+    if (!mounted) return;
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      isDismissible: false,
+      enableDrag: false,
+      useSafeArea: false,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withOpacity(0.55),
+      builder: (ctx) => _AuthBottomSheet(
+        scannedValue: scannedValue,
+        onClose: () => Navigator.of(ctx).pop(),
+        onScanAgain: () {
+          Navigator.of(ctx).pop();
+          _navigateToQrPage();
+        },
+        onDone: () => Navigator.of(ctx).pop(),
+      ),
+    );
+  }
+
+  Future<void> _navigateToQrPage() async {
+    final String? scannedValue = await Get.to(() => const QrLoginPage());
+    if (scannedValue != null && scannedValue.isNotEmpty && mounted) {
+      await Future.delayed(const Duration(milliseconds: 300));
+      _showAuthBottomSheet(scannedValue);
+    }
+  }
+
 
   Future<bool?> showLogOutConfirmation(BuildContext context) {
     return showDialog<bool>(
@@ -170,114 +314,6 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  Future<void> _initLocation() async {
-    final result = await LocationService.getCurrentLocation();
-    if (!mounted) return;
-    if (!result.success) {
-      _handleLocationFailure(result.failureReason!);
-    }
-  }
-
-  void _handleLocationFailure(LocationFailureReason reason) {
-    switch (reason) {
-      case LocationFailureReason.serviceDisabled:
-        _showLocationDialog(openSettings: LocationService.openSettings);
-        break;
-      case LocationFailureReason.permissionDenied:
-        _showLocationDialog(openSettings: LocationService.openSettings);
-        break;
-      case LocationFailureReason.permissionDeniedForever:
-        _showLocationDialog(openSettings: LocationService.openAppSettings);
-        break;
-      case LocationFailureReason.unknown:
-        break;
-    }
-  }
-
-  void _showLocationDialog(
-      {required Future<void> Function() openSettings}) {
-    LocationPermissionDialog.show(
-      context,
-      onEnable: () async {
-        Navigator.of(context).pop();
-        await openSettings();
-        await _initLocation();
-      },
-    );
-  }
-
-  void _openDrawer() {
-    if (_isDrawerOpen) return;
-    _isDrawerOpen = true;
-
-    _overlayEntry = OverlayEntry(
-      builder: (_) => NotificationDrawerOverlay(
-        slideAnimation: _slideAnimation,
-        fadeAnimation: _fadeAnimation,
-        notificationsNotifier: _notificationsNotifier,
-        onClose: _closeDrawer,
-        onMarkAllRead: _markAllRead,
-        onMarkRead: _markRead,
-      ),
-    );
-
-    Overlay.of(context).insert(_overlayEntry!);
-    _animationController.forward();
-  }
-
-  Future<void> _closeDrawer() async {
-    if (!_isDrawerOpen) return;
-    await _animationController.reverse();
-    _overlayEntry?.remove();
-    _overlayEntry = null;
-    _isDrawerOpen = false;
-    if (mounted) setState(() {});
-  }
-
-  void _markAllRead() {
-    _notificationsNotifier.value = _notificationsNotifier.value
-        .map((n) => {...n, 'isRead': true})
-        .toList();
-    if (mounted) setState(() {});
-  }
-
-  void _markRead(int index) {
-    final list =
-    List<Map<String, dynamic>>.from(_notificationsNotifier.value);
-    list[index] = {...list[index], 'isRead': true};
-    _notificationsNotifier.value = list;
-    if (mounted) setState(() {});
-  }
-
-  void _showAuthBottomSheet(String scannedValue) {
-    if (!mounted) return;
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      isDismissible: false,
-      enableDrag: false,
-      useSafeArea: false,
-      backgroundColor: Colors.transparent,
-      barrierColor: Colors.black.withOpacity(0.55),
-      builder: (ctx) => _AuthBottomSheet(
-        scannedValue: scannedValue,
-        onClose: () => Navigator.of(ctx).pop(),
-        onScanAgain: () {
-          Navigator.of(ctx).pop();
-          _navigateToQrPage();
-        },
-        onDone: () => Navigator.of(ctx).pop(),
-      ),
-    );
-  }
-
-  Future<void> _navigateToQrPage() async {
-    final String? scannedValue = await Get.to(() => const QrLoginPage());
-    if (scannedValue != null && scannedValue.isNotEmpty && mounted) {
-      await Future.delayed(const Duration(milliseconds: 300));
-      _showAuthBottomSheet(scannedValue);
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -299,17 +335,21 @@ class _DashboardPageState extends State<DashboardPage>
             child: SafeArea(
               bottom: false,
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 16, vertical: 12),
+                padding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 child: Row(
                   children: [
+                    // Notification bell
                     GestureDetector(
                       onTap: _openDrawer,
                       child: Stack(
                         clipBehavior: Clip.none,
                         children: [
-                          const Icon(Icons.notifications_outlined,
-                              color: Colors.white, size: 28),
+                          const Icon(
+                            Icons.notifications_outlined,
+                            color: Colors.white,
+                            size: 28,
+                          ),
                           if (_unreadCount > 0)
                             Positioned(
                               right: -2,
@@ -317,7 +357,9 @@ class _DashboardPageState extends State<DashboardPage>
                               child: Container(
                                 padding: const EdgeInsets.all(2),
                                 constraints: const BoxConstraints(
-                                    minWidth: 16, minHeight: 16),
+                                  minWidth: 16,
+                                  minHeight: 16,
+                                ),
                                 decoration: BoxDecoration(
                                   color: Colors.red,
                                   shape: BoxShape.circle,
@@ -353,6 +395,7 @@ class _DashboardPageState extends State<DashboardPage>
                         final confirmed =
                         await showLogOutConfirmation(context);
                         if (confirmed == true && mounted) {
+                          // TODO: perform logout
                         }
                       },
                       icon: const Icon(
@@ -371,6 +414,7 @@ class _DashboardPageState extends State<DashboardPage>
             child: SingleChildScrollView(
               child: Column(
                 children: [
+                  // Profile card hero area
                   Stack(
                     clipBehavior: Clip.none,
                     alignment: Alignment.topCenter,
@@ -403,6 +447,7 @@ class _DashboardPageState extends State<DashboardPage>
 
                   const SizedBox(height: 80),
 
+                  // Dashboard grid
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     child: GridView.count(
@@ -437,6 +482,7 @@ class _DashboardPageState extends State<DashboardPage>
                     ),
                   ),
 
+
                   const _MscFooter(),
                 ],
               ),
@@ -447,7 +493,6 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 }
-
 class _MscFooter extends StatelessWidget {
   const _MscFooter();
 
@@ -464,11 +509,12 @@ class _MscFooter extends StatelessWidget {
             color: Colors.grey.shade300,
             thickness: 1,
           ),
-            const SizedBox(height: 10),
+          const SizedBox(height: 10),
           Text(
             'Developed By MsCorpres Automation',
             textAlign: TextAlign.center,
-            style: AppTextStyles.kSmall10SemiBoldTextStyle.copyWith(color: AppColors.white60)
+            style: AppTextStyles.kSmall10SemiBoldTextStyle
+                .copyWith(color: AppColors.white60),
           ),
           const SizedBox(height: 4),
         ],
@@ -551,12 +597,12 @@ class _AuthBottomSheetState extends State<_AuthBottomSheet>
           constraints: BoxConstraints(maxHeight: screen.height * 0.72),
           decoration: const BoxDecoration(
             color: Color(0xFF12121F),
-            borderRadius:
-            BorderRadius.vertical(top: Radius.circular(32)),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              // Handle + close button
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 14, 16, 0),
                 child: Row(
@@ -597,6 +643,8 @@ class _AuthBottomSheetState extends State<_AuthBottomSheet>
                   ],
                 ),
               ),
+
+              // Scrollable content
               Flexible(
                 child: SingleChildScrollView(
                   physics: const BouncingScrollPhysics(),
@@ -608,6 +656,7 @@ class _AuthBottomSheetState extends State<_AuthBottomSheet>
                   ),
                   child: Column(
                     children: [
+                      // Animated success icon
                       AnimatedBuilder(
                         animation: _iconScaleAnim,
                         builder: (_, __) => Transform.scale(
@@ -622,8 +671,7 @@ class _AuthBottomSheetState extends State<_AuthBottomSheet>
                                   shape: BoxShape.circle,
                                   gradient: RadialGradient(
                                     colors: [
-                                      const Color(0xFF4ADE80)
-                                          .withOpacity(0.22),
+                                      const Color(0xFF4ADE80).withOpacity(0.22),
                                       Colors.transparent,
                                     ],
                                   ),
@@ -661,7 +709,9 @@ class _AuthBottomSheetState extends State<_AuthBottomSheet>
                           ),
                         ),
                       ),
+
                       const SizedBox(height: 18),
+
                       const Text(
                         'Authentication\nSuccessful',
                         textAlign: TextAlign.center,
@@ -673,7 +723,9 @@ class _AuthBottomSheetState extends State<_AuthBottomSheet>
                           letterSpacing: -0.4,
                         ),
                       ),
+
                       const SizedBox(height: 8),
+
                       Text(
                         'You are now securely logged in to your account.',
                         textAlign: TextAlign.center,
@@ -683,7 +735,9 @@ class _AuthBottomSheetState extends State<_AuthBottomSheet>
                           height: 1.5,
                         ),
                       ),
+
                       const SizedBox(height: 22),
+
                       _InfoTile(
                         icon: Icons.qr_code_2_rounded,
                         iconColor: const Color(0xFF4ADEDB),
@@ -695,6 +749,7 @@ class _AuthBottomSheetState extends State<_AuthBottomSheet>
                             : '—',
                         isMonospace: true,
                       ),
+
                       const SizedBox(height: 10),
                     ],
                   ),

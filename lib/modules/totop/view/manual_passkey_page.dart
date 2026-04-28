@@ -4,8 +4,13 @@ import 'package:msc_auth_app/theme/text_style.dart';
 import 'package:msc_auth_app/theme/theme.dart';
 import 'package:msc_auth_app/widgets/cstm_pry_text_feild.dart';
 
+import 'package:get/get.dart';
+
+
 class ManualPasskeyPage extends StatefulWidget {
-  const ManualPasskeyPage({super.key});
+  final void Function(String issuer, String secret) onAccountAdded;
+
+  const ManualPasskeyPage({super.key, required this.onAccountAdded});
 
   @override
   State<ManualPasskeyPage> createState() => _ManualPasskeyPageState();
@@ -15,9 +20,19 @@ class _ManualPasskeyPageState extends State<ManualPasskeyPage> {
   final _formKey = GlobalKey<FormState>();
   String? _selectedKeyType;
 
+  final _codeNameController = TextEditingController();
+  final _keyController = TextEditingController();
+
   final List<String> _keyTypes = [
     'Time zone based',
   ];
+
+  @override
+  void dispose() {
+    _codeNameController.dispose();
+    _keyController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -44,6 +59,7 @@ class _ManualPasskeyPageState extends State<ManualPasskeyPage> {
                   children: [
                     // ── Code Name ──
                     PrimaryTextField(
+                      controller: _codeNameController,
                       hintText: "KawasfDFG3234",
                       hintStyle: AppTextStyles.kCaption14SemiBoldTextStyle
                           .copyWith(color: AppColors.white60),
@@ -65,6 +81,7 @@ class _ManualPasskeyPageState extends State<ManualPasskeyPage> {
 
                     // ── Your Key ──
                     PrimaryTextField(
+                      controller: _keyController,
                       hintText: "GHFDSA2343424BD",
                       hintStyle: AppTextStyles.kCaption14SemiBoldTextStyle
                           .copyWith(color: AppColors.white60),
@@ -83,15 +100,16 @@ class _ManualPasskeyPageState extends State<ManualPasskeyPage> {
                       },
                     ),
                     const SizedBox(height: 12),
+
+                    // ── Key Type Dropdown ──
                     DropdownButtonFormField<String>(
                       value: _selectedKeyType,
                       isExpanded: false,
                       dropdownColor: Colors.white,
                       menuMaxHeight: 250,
                       borderRadius: BorderRadius.circular(12),
-                      style: AppTextStyles.kCaption14SemiBoldTextStyle.copyWith(
-                        color: Colors.black,
-                      ),
+                      style: AppTextStyles.kCaption14SemiBoldTextStyle
+                          .copyWith(color: Colors.black),
                       icon: const Icon(
                         Icons.keyboard_arrow_down_rounded,
                         color: AppColors.info60,
@@ -143,7 +161,8 @@ class _ManualPasskeyPageState extends State<ManualPasskeyPage> {
                           value: type,
                           child: Text(
                             type,
-                            style: AppTextStyles.kCaption14SemiBoldTextStyle
+                            style: AppTextStyles
+                                .kCaption14SemiBoldTextStyle
                                 .copyWith(color: Colors.black87),
                           ),
                         ),
@@ -169,7 +188,11 @@ class _ManualPasskeyPageState extends State<ManualPasskeyPage> {
                     title: "Add",
                     onTap: () {
                       if (_formKey.currentState?.validate() ?? false) {
-                        // proceed
+                        widget.onAccountAdded(
+                          _codeNameController.text.trim(),
+                          _keyController.text.trim(),
+                        );
+                        Get.back();
                       }
                     },
                   ),

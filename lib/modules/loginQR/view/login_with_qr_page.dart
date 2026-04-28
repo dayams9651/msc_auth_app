@@ -4,7 +4,9 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:get/get.dart';
 
 class QrLoginPage extends StatefulWidget {
-  const QrLoginPage({super.key});
+  final void Function(String issuer, String email, String secret)? onAccountAdded;
+
+  const QrLoginPage({super.key, this.onAccountAdded});
 
   @override
   State<QrLoginPage> createState() => _QrLoginPageState();
@@ -21,6 +23,8 @@ class _QrLoginPageState extends State<QrLoginPage>
   _ScanState _scanState = _ScanState.scanning;
   bool _isTorchOn = false;
   bool _isFrontCamera = false;
+
+  String? _errorMessage;
 
   late final AnimationController _laserController;
   late final AnimationController _pulseController;
@@ -70,8 +74,7 @@ class _QrLoginPageState extends State<QrLoginPage>
     );
 
     _successScaleAnim = Tween<double>(begin: 0.4, end: 1.0).animate(
-      CurvedAnimation(
-          parent: _successController, curve: Curves.elasticOut),
+      CurvedAnimation(parent: _successController, curve: Curves.elasticOut),
     );
 
     _successFadeAnim = Tween<double>(begin: 0.0, end: 1.0).animate(
@@ -92,23 +95,83 @@ class _QrLoginPageState extends State<QrLoginPage>
     super.dispose();
   }
 
+  ({String issuer, String email, String secret})? _parseOtpAuth(String raw) {
+    try {
+      final uri = Uri.parse(raw);
+
+      if (uri.scheme != 'otpauth' || uri.host != 'totp') return null;
+
+      // Path is /ISSUER:EMAIL  or just /LABEL
+      final label = Uri.decodeComponent(uri.path.replaceFirst('/', ''));
+      String issuer;
+      String email;
+
+      if (label.contains(':')) {
+        final parts = label.split(':');
+        issuer = parts[0].trim();
+        email = parts[1].trim();
+      } else {
+        issuer = label.trim();
+        email = '';
+      }
+
+      if (issuer.isEmpty) {
+        issuer = uri.queryParameters['issuer'] ?? '';
+      }
+
+      final secret = uri.queryParameters['secret'] ?? '';
+      if (secret.isEmpty) return null;
+
+      return (issuer: issuer, email: email, secret: secret);
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _onDetect(BarcodeCapture capture) {
     if (_scanState != _ScanState.scanning) return;
     final barcode = capture.barcodes.firstOrNull;
     if (barcode == null || barcode.rawValue == null) return;
 
+    final raw = barcode.rawValue!;
+
+    if (widget.onAccountAdded != null) {
+      final parsed = _parseOtpAuth(raw);
+
+      if (parsed == null) {
+        HapticFeedback.heavyImpact();
+        setState(() => _errorMessage = "Not a valid TOTP QR code.\nPlease scan an authenticator QR.");
+        Future.delayed(const Duration(seconds: 3), () {
+          if (!mounted) return;
+          setState(() => _errorMessage = null);
+        });
+        return;
+      }
+
+      HapticFeedback.mediumImpact();
+      _scannerController.stop();
+      setState(() {
+        _scanState = _ScanState.success;
+        _errorMessage = null;
+      });
+      _successController.forward();
+
+      Future.delayed(const Duration(milliseconds: 900), () {
+        if (!mounted) return;
+        widget.onAccountAdded!(parsed.issuer, parsed.email, parsed.secret);
+        Get.back();
+      });
+      return;
+    }
+
     HapticFeedback.mediumImpact();
     _scannerController.stop();
-
-    setState(() {
-      _scanState = _ScanState.success;
-    });
-
+    setState(() => _scanState = _ScanState.success);
     _successController.forward();
 
     Future.delayed(const Duration(milliseconds: 900), () {
       if (!mounted) return;
-      Get.back(result: barcode.rawValue);
+      Get.back(result: raw);
     });
   }
 
@@ -175,6 +238,13 @@ class _QrLoginPageState extends State<QrLoginPage>
                   ),
                 ),
               ),
+            if (_errorMessage != null)
+              Positioned(
+                bottom: 120,
+                left: 24,
+                right: 24,
+                child: _buildErrorToast(_errorMessage!),
+              ),
             if (_scanState == _ScanState.scanning)
               Positioned(
                 bottom: 0,
@@ -185,6 +255,52 @@ class _QrLoginPageState extends State<QrLoginPage>
                   child: _buildBottomHint(screen),
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildErrorToast(String message) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.0, end: 1.0),
+      duration: const Duration(milliseconds: 300),
+      builder: (_, value, child) => Opacity(
+        opacity: value,
+        child: Transform.translate(
+          offset: Offset(0, (1 - value) * 16),
+          child: child,
+        ),
+      ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        decoration: BoxDecoration(
+          color: const Color(0xFFE53935).withOpacity(0.92),
+          borderRadius: BorderRadius.circular(14),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFFE53935).withOpacity(0.35),
+              blurRadius: 20,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.error_outline_rounded,
+                color: Colors.white, size: 20),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                message,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  height: 1.4,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -256,6 +372,8 @@ class _QrLoginPageState extends State<QrLoginPage>
                     progress: _cornerAnim.value,
                     color: _scanState == _ScanState.success
                         ? const Color(0xFF4ADE80)
+                        : _errorMessage != null
+                        ? const Color(0xFFE53935)
                         : const Color(0xFF8B85FF),
                   ),
                 ),
@@ -293,7 +411,7 @@ class _QrLoginPageState extends State<QrLoginPage>
             ],
           ),
         ),
-        SizedBox(height: 5,),
+        const SizedBox(height: 5),
         if (_scanState == _ScanState.scanning) _buildStatusPill(),
       ],
     );
@@ -303,7 +421,7 @@ class _QrLoginPageState extends State<QrLoginPage>
     return GestureDetector(
       onTap: _switchCamera,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7, ),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
           color: Colors.white.withOpacity(0.08),
           borderRadius: BorderRadius.circular(20),
@@ -371,8 +489,8 @@ class _QrLoginPageState extends State<QrLoginPage>
         decoration: BoxDecoration(
           color: Colors.white.withOpacity(0.07),
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-              color: Colors.white.withOpacity(0.1), width: 1),
+          border:
+          Border.all(color: Colors.white.withOpacity(0.1), width: 1),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -410,7 +528,6 @@ class _QrLoginPageState extends State<QrLoginPage>
   }
 }
 
-
 enum _ScanState { scanning, success }
 
 class _OverlayPainter extends CustomPainter {
@@ -442,13 +559,12 @@ class _OverlayPainter extends CustomPainter {
 
     final Path path = Path()
       ..addRect(Rect.fromLTWH(0, 0, size.width, size.height))
-      ..addRRect(
-          RRect.fromRectAndRadius(cutout, const Radius.circular(radius)))
+      ..addRRect(RRect.fromRectAndRadius(cutout, const Radius.circular(radius)))
       ..fillType = PathFillType.evenOdd;
 
     canvas.drawPath(
       path,
-      Paint()..color = const Color(0xFF0A0A14).withOpacity(0.84),
+      Paint()..color = const Color(0xFF0A0A14).withOpacity(0.6),
     );
 
     if (scanState == _ScanState.scanning) {

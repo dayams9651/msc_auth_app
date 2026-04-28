@@ -5,7 +5,6 @@ import 'package:msc_auth_app/modules/updatePassword/view/update_password_page.da
 import 'package:msc_auth_app/theme/text_style.dart';
 import 'package:msc_auth_app/theme/theme.dart';
 
-
 class ProfileHomeScreen extends StatefulWidget {
   const ProfileHomeScreen({super.key});
 
